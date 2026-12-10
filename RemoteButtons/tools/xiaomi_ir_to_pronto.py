@@ -11,6 +11,9 @@ remotes, keeping its brands, ranks and code set ids:
         hardware/xiaomi/packages/RemoteButtons/assets/xiaomi_ir.sqlite \\
         device/amlogic/common/RemoteButtons/assets/google_ir.sqlite
 
+With --flipper pointing at a Flipper-IRDB checkout, code sets also get the input button, which
+the Xiaomi database lacks, from Flipper-IRDB (see flipper_irdb.py).
+
 Bump GoogleRemoteProgrammer's DATABASE version along with --version when the output changes.
 
 Xiaomi key format, as decoded from the database:
@@ -41,6 +44,8 @@ import math
 import os
 import sqlite3
 import sys
+
+import flipper_irdb
 
 PRONTO_CLOCK_US = 0.241246
 
@@ -207,8 +212,8 @@ def finish(sig, d, min_gap):
     return [abs(v) for v in sig]
 
 
-def decode(descriptor, key):
-    """(carrier Hz, once durations, repeat durations) in carrier cycles."""
+def key_frame(descriptor, key):
+    """(parsed descriptor, one frame as signed carrier cycles)."""
     kb = bytes.fromhex(key)
     if kb[0]:
         desc = kb[1:1 + kb[0]]
@@ -220,12 +225,16 @@ def decode(descriptor, key):
         raise Unsupported("raw")  # handled elsewhere
     if desc[0] == 0x00:
         d = parse00(desc)
-        frame = frame00(d, data)
-    elif desc[0] == 0x01:
+        return d, frame00(d, data)
+    if desc[0] == 0x01:
         d = parse01(desc)
-        frame = frame01(d, data)
-    else:
-        raise Unsupported("family %02x" % desc[0])
+        return d, frame01(d, data)
+    raise Unsupported("family %02x" % desc[0])
+
+
+def decode(descriptor, key):
+    """(carrier Hz, once durations, repeat durations) in carrier cycles."""
+    d, frame = key_frame(descriptor, key)
     min_gap = 400  # cycles, ~10 ms
     once = finish(frame, d, min_gap) * d["count"]
     repeat = finish(alternating(d["repeat"]), d, min_gap) if d.get("repeat") else []
@@ -251,6 +260,29 @@ def pronto(hz, once, repeat):
     return " ".join(f"{x:04X}" for x in words)
 
 
+def first_frames(descriptor, key):
+    """The first frame of each alternate of a key, in microseconds."""
+    out = []
+    for part in key.split("&"):
+        if "," in part:
+            out.append(flipper_irdb.first_frame([int(x) for x in part.split(",")]))
+            continue
+        d, signed = key_frame(descriptor, part)
+        signed = merge(signed)
+        while signed and signed[0] < 0:
+            signed = signed[1:]
+        out.append(flipper_irdb.first_frame([abs(v) * 1e6 / d["carrier"] for v in signed]))
+    return out
+
+
+def pronto_us(hz, once, repeats):
+    """Pronto text from microseconds; several repeat sequences become alternates 'A,B'."""
+    cycles = lambda us: [x * hz / 1e6 for x in us]
+    if len(repeats) > 1:
+        return ",".join(pronto(hz, [], cycles(r)) for r in repeats)
+    return pronto(hz, cycles(once), cycles(repeats[0]) if repeats else [])
+
+
 def convert(descriptor, key):
     """Pronto text for one key; '&' alternates become 'A,B'."""
     parts = key.split("&")
@@ -272,7 +304,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("xiaomi", help="xiaomi_ir.sqlite")
     parser.add_argument("output", help="database to write")
-    parser.add_argument("--version", type=int, default=1, help="PRAGMA user_version to set")
+    parser.add_argument("--version", type=int, default=2, help="PRAGMA user_version to set")
+    parser.add_argument("--flipper", help="Flipper-IRDB checkout, for input buttons")
     args = parser.parse_args()
 
     if os.path.exists(args.output):
@@ -285,12 +318,18 @@ def main():
         CREATE TABLE type_brand_rank (type INTEGER, brand INTEGER, rank INTEGER);
         CREATE TABLE brand_code_set (type INTEGER, brand INTEGER, code_set INTEGER, rank INTEGER);
         CREATE TABLE code_set (id INTEGER PRIMARY KEY, descriptor TEXT,
-                               power TEXT, vol_up TEXT, vol_down TEXT);
+                               power TEXT, vol_up TEXT, vol_down TEXT, input TEXT);
         CREATE INDEX brand_code_set_idx ON brand_code_set (type, brand, rank);
         """
     )
 
-    converted, failed = 0, 0
+    flipper = flipper_irdb.Database(args.flipper) if args.flipper else None
+    names = dict(src.execute("SELECT id, name FROM brand"))
+    brands = {}
+    for code_set, brand in src.execute("SELECT code_set, brand FROM brand_code_set"):
+        brands.setdefault(code_set, set()).add(flipper_irdb.norm(names[brand]))
+
+    converted, failed, inputs = 0, 0, 0
     for row_id, descriptor, *keys in src.execute(
         f"SELECT id, descriptor, {', '.join(KEYS)} FROM code_set ORDER BY id"
     ):
@@ -300,7 +339,16 @@ def main():
             print(f"code set {row_id}: {e!r}, dropped", file=sys.stderr)
             failed += 1
             continue
-        dst.execute("INSERT INTO code_set VALUES (?, NULL, ?, ?, ?)", (row_id, *pronto_keys))
+        input_key = None
+        if flipper:
+            frames = {k: first_frames(descriptor, v) if v else None
+                      for k, v in zip(KEYS[:2], keys[:2])}
+            button = flipper.find(brands.get(row_id, set()), "input", frames)
+            if button:
+                input_key = pronto_us(*button.timings())
+                inputs += 1
+        dst.execute("INSERT INTO code_set VALUES (?, NULL, ?, ?, ?, ?)",
+                    (row_id, *pronto_keys, input_key))
         converted += 1
 
     dst.executemany("INSERT INTO brand VALUES (?, ?, ?)",
@@ -317,7 +365,8 @@ def main():
     dst.commit()
     dst.execute("VACUUM")
     dst.close()
-    print(f"{converted} code sets converted, {failed} dropped", file=sys.stderr)
+    print(f"{converted} code sets converted, {failed} dropped, {inputs} with input",
+          file=sys.stderr)
     return 1 if failed else 0
 
 

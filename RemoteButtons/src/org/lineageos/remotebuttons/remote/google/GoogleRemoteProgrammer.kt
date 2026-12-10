@@ -89,11 +89,14 @@ class GoogleRemoteProgrammer : RemoteProgrammer {
         private const val FINISH: Byte = 0
         private const val MAX_WRITE = 512
 
-        /** The Xiaomi database converted to Pronto by tools/xiaomi_ir_to_pronto.py. */
+        /**
+         * The Xiaomi database converted to Pronto by tools/xiaomi_ir_to_pronto.py, with input
+         * buttons from Flipper-IRDB.
+         */
         private val DATABASE =
             BundledIrDatabase.Spec(
                 asset = "google_ir.sqlite",
-                version = 1,
+                version = 2,
                 format = RAW_FORMAT,
                 idPrefix = "xiaomi",
             )
@@ -105,6 +108,7 @@ class GoogleRemoteProgrammer : RemoteProgrammer {
                     IrKey.POWER -> KeyEvent.KEYCODE_POWER
                     IrKey.VOLUME_UP -> KeyEvent.KEYCODE_VOLUME_UP
                     IrKey.VOLUME_DOWN -> KeyEvent.KEYCODE_VOLUME_DOWN
+                    IrKey.INPUT -> KeyEvent.KEYCODE_TV_INPUT
                 }
 
         private fun u16(value: Int) = ByteBuffer.allocate(2).putShort(value.toShort()).array()
