@@ -41,6 +41,8 @@ class GoogleRemoteProgrammer : RemoteProgrammer {
         override fun database(context: Context) = BundledIrDatabase.get(context, DATABASE)
     }
 
+    override val keys = setOf(IrKey.POWER, IrKey.VOLUME_UP, IrKey.VOLUME_DOWN, IrKey.INPUT)
+
     override fun supports(codeSet: CodeSet) =
         codeSet.keys.values.all { code ->
             code is IrCode.Raw &&
