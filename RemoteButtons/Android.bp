@@ -16,4 +16,6 @@ android_app {
     asset_dirs: ["assets"],
     required: ["default-permissions_org.lineageos.remotebuttons.xml"],
     static_libs: ["RemoteButtons-core"],
+    // Programs the same remotes in GApps builds
+    overrides: ["TVAxel"],
 }
